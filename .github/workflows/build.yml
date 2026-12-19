@@ -1,162 +1,52 @@
-name: CI build
+name: CI/CD Pipeline with SonarQube
+
 on:
   push:
     branches:
       - master
-      - staging
-      - r[0-9]+.*
-  pull_request:
-    branches:
-      - master
-      - r[0-9]+.*
-    types: [opened, reopened, synchronize, labeled, unlabeled]
-env:
-  STAGING_PROFILE_ID: 46f80d0729c92d
-  DEPLOY_SNAPSHOT: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/staging') }}
-  DEPLOY_RELEASE: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/r') }}
+
 jobs:
-  check-format:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-22.04
+  build:
+    runs-on: ubuntu-latest
+
     steps:
-      - name: Configure Java
-        uses: actions/setup-java@v5
-        with:
-          distribution: 'adopt'
-          java-version: '17'
-      - name: Checkout repository
-        uses: actions/checkout@v6
+
+      # 1. Checkout Source Code
+      - name: Checkout Source
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Build project
-        run: |
-          gcc --version
-          mvn -version
-          mvn clean install -Pjdk17 -B -U -e -Dlint.skip=true -Dmaven.test.skip=true
-      - name: Run format checks
-        run: |
-          mvn spotless:check -Pjdk17 -B -U -e
-  prepare:
-    runs-on: ubuntu-22.04
-    outputs:
-      repositoryUrl: ${{ steps.repository.outputs.repositoryUrl }}
-    steps:
-      - name: Create staging repository
-        if: env.DEPLOY_RELEASE == 'true'
-        id: staging
-        run: |
-          echo "Creating staging repository with profile $STAGING_PROFILE_ID"
-          echo "<promoteRequest><data><description>Releasing TF Java - created by CI build</description></data></promoteRequest>" > request.xml
-          curl -X POST -d @request.xml -s -o response.xml -u ${{ secrets.CI_DEPLOY_USERNAME }}:${{ secrets.CI_DEPLOY_PASSWORD }} -H "Content-Type:application/xml" \
-              https://oss.sonatype.org/service/local/staging/profiles/$STAGING_PROFILE_ID/start
-          export STAGING_REPOSITORY_ID=`awk -F'[<>]' '/stagedRepositoryId/{print $3}' response.xml`
-          echo "Staging repository created: $STAGING_REPOSITORY_ID"
-          echo "::set-output name=stagingRepositoryId::$STAGING_REPOSITORY_ID"
-      - name: Checkout repository
-        uses: actions/checkout@v6
-      - name: Extract distribution repository URL
-        id: repository
-        run: |
-          if [[ "${{ env.DEPLOY_RELEASE }}" = "true" ]]; then
-            export REPOSITORY_URL=`mvn exec:exec -q -N -Dexec.executable='echo' -Dexec.args="\\${project.distributionManagement.repository.url}" -DstagingRepositoryId=${{ steps.staging.outputs.stagingRepositoryId }}`
-          else
-            export REPOSITORY_URL=`mvn exec:exec -q -N -Dexec.executable='echo' -Dexec.args="\\${project.distributionManagement.snapshotRepository.url}"`
-          fi
-          echo "Repository URL: $REPOSITORY_URL"
-          echo "::set-output name=repositoryUrl::$REPOSITORY_URL"
-  linux-arm64:
-    runs-on: ubuntu-2204-arm64-2c
-    needs: prepare
-    strategy:
-      matrix:
-        ext: [""]
-    steps:
-      - name: Install environment
-        run: |
-          sudo apt update
-          sudo apt install -y curl wget unzip tar git gcc g++
-      - name: Configure Java
-        uses: actions/setup-java@v5
+
+      # 2. Setup Java 17
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
         with:
-          distribution: 'zulu'
+          distribution: temurin
           java-version: '17'
-          architecture: 'aarch64'
-      - name: Checkout repository
-        uses: actions/checkout@v6
-      - name: Build project
+          cache: maven
+
+      # 3. Validate
+      - name: Validate
+        run: mvn validate
+
+      # 4. Compile
+      - name: Compile
+        run: mvn compile
+
+      # 5. Test
+      - name: Test
+        run: mvn test
+
+      # 6. Package
+      - name: Package
+        run: mvn package
+
+      # 7. SonarQube Analysis
+      - name: SonarQube Analysis
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         run: |
-          gcc --version
-          mvn -version
-          echo "<settings><servers><server><id>central</id><username>${{ secrets.CI_DEPLOY_USERNAME }}</username><password>${{ secrets.CI_DEPLOY_PASSWORD }}</password></server></servers></settings>" > $HOME/.m2/settings.xml
-          mvn clean install -pl '!tensorflow-framework' -B -U -e -Djavacpp.platform=${{ github.job }} -Djavacpp.platform.extension=${{ matrix.ext }}
-      - name: Deploy native artifact
-        if: env.DEPLOY_RELEASE == 'true' || env.DEPLOY_SNAPSHOT == 'true'
-        run: mvn -f tensorflow-core/tensorflow-core-native/pom.xml deploy:deploy-file@native-only -B -e -Djavacpp.platform=${{ github.job }} -Djavacpp.platform.extension=${{ matrix.ext }} -Durl=${{ needs.prepare.outputs.repositoryUrl }}
-  linux-x86_64:
-    runs-on: ubuntu-22.04
-    needs: prepare
-    strategy:
-      matrix:
-        ext: ["", -gpu]
-    steps:
-      - name: Configure Java
-        uses: actions/setup-java@v5
-        with:
-          distribution: 'adopt'
-          java-version: '11'
-      - name: Checkout repository
-        uses: actions/checkout@v6
-      - name: Build project
-        run: |
-          gcc --version
-          mvn -version
-          echo "<settings><servers><server><id>central</id><username>${{ secrets.CI_DEPLOY_USERNAME }}</username><password>${{ secrets.CI_DEPLOY_PASSWORD }}</password></server></servers></settings>" > $HOME/.m2/settings.xml
-          mvn clean install -pl '!tensorflow-framework' -B -U -e -Djavacpp.platform=${{ github.job }} -Djavacpp.platform.extension=${{ matrix.ext }}
-      - name: Deploy native artifact
-        if: env.DEPLOY_RELEASE == 'true' || env.DEPLOY_SNAPSHOT == 'true'
-        run: mvn -f tensorflow-core/tensorflow-core-native/pom.xml deploy:deploy-file@native-only -B -e -Djavacpp.platform=${{ github.job }} -Djavacpp.platform.extension=${{ matrix.ext }} -Durl=${{ needs.prepare.outputs.repositoryUrl }}
-  macosx-arm64:
-    runs-on: macos-14
-    needs: prepare
-    strategy:
-      matrix:
-        ext: [""]
-    steps:
-      - name: Configure Java
-        uses: actions/setup-java@v5
-        with:
-          distribution: 'zulu'
-          java-version: '17'
-          architecture: 'arm64'
-      - name: Checkout repository
-        uses: actions/checkout@v6
-      - name: Build project
-        run: |
-          clang --version
-          mvn -version
-          echo "<settings><servers><server><id>central</id><username>${{ secrets.CI_DEPLOY_USERNAME }}</username><password>${{ secrets.CI_DEPLOY_PASSWORD }}</password></server></servers></settings>" > $HOME/.m2/settings.xml
-          mvn clean install -pl '!tensorflow-framework' -B -U -e -Djavacpp.platform=${{ github.job }} -Djavacpp.platform.extension=${{ matrix.ext }}
-      - name: Deploy native artifact
-        if: env.DEPLOY_RELEASE == 'true' || env.DEPLOY_SNAPSHOT == 'true'
-        run: mvn -f tensorflow-core/tensorflow-core-native/pom.xml deploy:deploy-file@native-only -B -e -Djavacpp.platform=${{ github.job }} -Djavacpp.platform.extension=${{ matrix.ext }} -Durl=${{ needs.prepare.outputs.repositoryUrl }}
-  deploy:
-    if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/staging') }} # DEPLOY_SNAPSHOT (releases should be signed and deployed manually from local machine)
-    needs: [linux-x86_64, macosx-arm64, linux-arm64]
-    runs-on: ubuntu-22.04
-    steps:
-      - name: Configure Java
-        uses: actions/setup-java@v5
-        with:
-          distribution: 'adopt'
-          java-version: '11'
-      - name: Checkout repository
-        uses: actions/checkout@v6
-      - name: Build project
-        run: |
-          java -version
-          mvn -version
-          mvn clean install -B -U -e -Pdeploying
-      - name: Deploy snapshot artifacts
-        run: |
-          echo "<settings><servers><server><id>central</id><username>${{ secrets.CI_DEPLOY_USERNAME }}</username><password>${{ secrets.CI_DEPLOY_PASSWORD }}</password></server></servers></settings>" > $HOME/.m2/settings.xml
-          mvn deploy -Pdeploying -B -e -Dmaven.test.skip=true
+          mvn sonar:sonar \
+            -Dsonar.projectKey=your-project-key \
+            -Dsonar.host.url=https://sonarcloud.io \
+            -Dsonar.token=$SONAR_TOKEN
