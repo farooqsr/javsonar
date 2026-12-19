@@ -1,9 +1,9 @@
-name: CI/CD Pipeline with SonarQube
+name: CI/CD Pipeline with Tomcat
 
 on:
   push:
     branches:
-      - master
+      - dev
 
 jobs:
   build:
@@ -14,8 +14,6 @@ jobs:
       # 1. Checkout Source Code
       - name: Checkout Source
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       # 2. Setup Java 17
       - name: Setup Java 17
@@ -41,13 +39,21 @@ jobs:
       - name: Package
         run: mvn package
 
-      # 7. SonarQube Analysis
-      - name: SonarQube Analysis
-        env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      # 7. Verify WAR File
+      - name: Verify WAR
         run: |
-          mvn sonar:sonar \
-            -Dsonar.projectKey=your-project-key \
-            -Dsonar.host.url=https://sonarcloud.io \
-            -Dsonar.token=$SONAR_TOKEN
+          ls -lh target/*.war
+          test -f target/*.war
 
+
+      # Deploy WAR to Tomcat using Manager API
+      - name: Deploy to Tomcat
+        env:
+          TOMCAT_URL: ${{ secrets.TOMCAT_URL }}
+          TOMCAT_USERNAME: ${{ secrets.TOMCAT_USERNAME }}
+          TOMCAT_PASSWORD: ${{ secrets.TOMCAT_PASSWORD }}
+        run: |
+          curl --fail --show-error \
+            --user "${TOMCAT_USERNAME}:${TOMCAT_PASSWORD}" \
+            --upload-file target/*.war \
+            "${TOMCAT_URL}/manager/text/deploy?path=/myapp&update=true"
